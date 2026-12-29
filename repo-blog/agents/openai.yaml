@@ -1,0 +1,4 @@
+interface:
+  display_name: "仓库源码专题博客"
+  short_description: "读仓库源码，写带手绘配图的中文博客或可从总览跳到任意章节的专题站"
+  default_prompt: "用 $repo-blog 把当前仓库写成中文图文专题，生成总览、分组导读和独立章节，交付可离线跳读的多页站。"
