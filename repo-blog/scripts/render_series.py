@@ -21,12 +21,17 @@ ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 def read_book(file):
     book = json.loads(file.read_text(encoding="utf-8-sig"))
-    if not isinstance(book, dict) or set(book) != {"brand", "groups"}:
-        raise ValueError("清单需包含 brand 和 groups")
+    if not isinstance(book, dict) or set(book) - {"source_guide"} != {"brand", "groups"}:
+        raise ValueError("清单需包含 brand 和 groups，另可选填 source_guide")
+    source_guide = book.get("source_guide", False)
+    if not isinstance(source_guide, bool):
+        raise ValueError("source_guide 必须为 true 或 false")
     brand, groups = book["brand"], book["groups"]
-    if not isinstance(brand, str) or not brand.strip() or not isinstance(groups, list) or not groups:
-        raise ValueError("填写站名和至少一个分组")
-    order = ["index"]
+    if not isinstance(brand, str) or not brand.strip() or not isinstance(groups, list):
+        raise ValueError("请填写站名并提供分组列表")
+    if not source_guide and not groups:
+        raise ValueError("单视图专题至少需要一个分组")
+    order = ["index", "source"] if source_guide else ["index"]
     sections = {}
     for item in groups:
         if not isinstance(item, dict) or set(item) != {"slug", "chapters"}:
@@ -96,18 +101,24 @@ class Reader:
         self.titles = {key: escape(p.title) for key, p in articles.items()}
         self.parent = {s: g for g, items in sections.items() for s in items}
         self.number = {s: f"{i:02}" for i, s in enumerate(self.parent, 1)}
+        # 兼容旧书中名为 source 的分组或章节。
+        self.source_guide = "source" in articles and "source" not in self.parent and "source" not in sections
+        self.overview = "source" if self.source_guide else "index"
+        self.entries = ({"index": "项目图解", "source": "技术视图"} if self.source_guide
+                        else {"index": "专题总览"})
 
     def navigation(self, key, group):
         def link(slug, text):
             current = ' aria-current="page"' if key == slug else ""
             return f'<a href="{slug}.html"{current}>{text}</a>'
 
-        left = link("index", icon("grid") + "专题总览")
-        tabs = [link("index", icon("grid") + "专题总览")]
+        tabs = [link(slug, icon("grid" if slug == "index" else "book") + label)
+                for slug, label in self.entries.items()]
+        left = "".join(tabs)
         for i, (g, items) in enumerate(self.sections.items(), 1):
             active = ' class="active"' if group == g else ""
             tabs.append(f'<a href="{g}.html"{active}>{icon("book")}{self.titles[g]}</a>')
-            state = " open" if group == g or key == "index" else ""
+            state = " open" if group == g or (key == "index" and not self.source_guide) else ""
             left += (f'<details{state}><summary><b>{i:02}</b><span>{self.titles[g]}</span>'
                      f'{icon("down")}</summary><div>{link(g, "分组导读")}')
             for s in items:
@@ -116,16 +127,17 @@ class Reader:
         return "".join(tabs), f'<nav aria-label="专题目录">{left}</nav>'
 
     def directory(self, key, tree):
-        if key in self.parent:
+        overview = key == self.overview
+        if not overview and key not in self.sections:
             return ""
         html = ""
         for i, (g, items) in enumerate(self.sections.items(), 1):
-            if key not in ("index", g):
+            if not overview and key != g:
                 continue
             anchor = "part:" + g
-            heading = self.titles[g] if key == "index" else "章节目录"
-            tree.append((anchor, self.pages[g].title if key == "index" else heading, []))
-            if key == "index":
+            heading = self.titles[g] if overview else "章节目录"
+            tree.append((anchor, self.pages[g].title if overview else heading, []))
+            if overview:
                 heading = (f'<a href="{g}.html"><b>{i:02}</b>{heading}'
                            f'<small>分组导读 {icon("right")}</small></a>')
             html += f'<section class="directory"><h2 id="{anchor}">{heading}</h2><ol>'
@@ -158,17 +170,19 @@ class Reader:
         right = (f'<nav class="outline" aria-label="本页内容">{toc(tree)}</nav>' if tree
                  else '<a href="#top">回到篇首</a>')
         trail = f'<a href="index.html">{icon("book")}{self.titles["index"]}</a>'
+        if self.source_guide and key not in self.entries:
+            trail += f' / <a href="source.html">{self.entries["source"]}</a>'
+        label = self.entries.get(key, "分组导读")
         if key in self.parent:
             trail += f' / <a href="{group}.html">{self.titles[group]}</a>'
-        label = "专题总览" if key == "index" else "分组导读"
-        if key in self.parent:
             label = f'第 {self.number[key]} 章'
+        if key in self.parent or not self.sections or (self.source_guide and key == "index"):
             meta = f'{icon("text")}约 {size(page)} 字'
             duration = minutes(page)
         else:
-            items = self.parent if key == "index" else self.sections[key]
+            items = self.parent if key == self.overview else self.sections[key]
             duration = sum(minutes(self.pages[s]) for s in items)
-            count = f'{len(self.sections)} 组 · ' if key == "index" else ""
+            count = f'{len(self.sections)} 组 · ' if key == self.overview else ""
             meta = f'{icon("list")}{count}{len(items)} 章'
         info = (f'<div class="meta"><span>{label}</span><span>{meta}</span>'
                 f'<span>{icon("clock")}约 {duration} 分钟</span></div>')
@@ -239,7 +253,9 @@ def build(manifest, dest):
         for key in reader.order:
             (folder / f"{key}.html").write_text(reader.page(key), encoding="utf-8")
         folder.rename(dest)
-    print(f"已生成 {len(reader.sections)} 个分组、{len(reader.parent)} 章。打开 {dest / 'index.html'}")
+    summary = (f"{len(reader.sections)} 个分组、{len(reader.parent)} 章" if reader.sections
+               else "项目图解和技术视图两页")
+    print(f"已生成 {summary}。打开 {dest / 'index.html'}")
 
 
 if __name__ == "__main__":
